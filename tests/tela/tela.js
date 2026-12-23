@@ -7,11 +7,18 @@ const { setTimeout: aguardar } = require('node:timers/promises');
 const { abrir, executavel } = require('./navegador');
 const url = pathToFileURL(resolve(__dirname, '../../index.html')).href;
 
-let navegador, falhaDeInicializacao;
-before(async () => { if (executavel) navegador = await abrir(); });
+let navegador;
+function medir(etapa, inicio) {
+  if (process.env.CINEMATCH_TEMPOS) console.log(etapa, Math.round(performance.now() - inicio), 'ms');
+}
+before(async () => {
+  const inicio = performance.now();
+  if (executavel) navegador = await abrir();
+  medir('abrir', inicio);
+});
 after(async () => { await navegador?.fechar(); });
 
-function pagina(cdp) {
+function pagina(cdp, erros, tempos) {
   async function avaliar(fn, ...args) {
     const expression = '(' + fn + ')(...' + JSON.stringify(args) + ')';
     const { result, exceptionDetails } = await cdp('Runtime.evaluate', {
@@ -24,7 +31,7 @@ function pagina(cdp) {
   async function esperar(fn, ...args) {
     const fim = Date.now() + 4000;
     do {
-      if (navegador.erros.length) throw Error(navegador.erros.join('\n'));
+      if (erros.length) throw Error(erros.join('\n'));
       try {
         if (await avaliar(fn, ...args)) return;
       } catch (e) {
@@ -46,15 +53,21 @@ function pagina(cdp) {
       document.readyState === 'complete' && !!document.querySelector('#humores input'), anterior);
   }
 
-  const clicar = (...seletores) => avaliar(lista => {
-    for (const seletor of lista) {
-      const el = document.querySelector(seletor);
-      if (!el?.checkVisibility() || el.disabled || el.closest('[inert]')) {
-        throw Error('Controle indisponível — ' + seletor);
+  const clicar = (...seletores) => {
+    const inicio = performance.now();
+    return avaliar(lista => {
+      for (const seletor of lista) {
+        const el = document.querySelector(seletor);
+        if (!el?.checkVisibility() || el.disabled || el.closest('[inert]')) {
+          throw Error('Controle indisponível — ' + seletor);
+        }
+        el.click();
       }
-      el.click();
-    }
-  }, seletores);
+    }, seletores).finally(() => {
+      tempos.cliques++;
+      tempos.ms += performance.now() - inicio;
+    });
+  };
 
   async function aba(nome) {
     await clicar('[data-aba="' + nome + '"]');
@@ -89,27 +102,21 @@ function pagina(cdp) {
 function tela(nome, executar) {
   const skip = executavel ? false : 'Chrome/Edge não encontrado. Defina CINEMATCH_NAVEGADOR com o caminho do executável.';
   test(nome, { skip }, async () => {
-    if (falhaDeInicializacao) throw falhaDeInicializacao;
-    const { enviar, erros } = navegador;
-    const { browserContextId } = await enviar('Target.createBrowserContext', { disposeOnDetach: true });
-    try {
-      const { targetId } = await enviar('Target.createTarget', { browserContextId, url: 'about:blank' });
-      const { sessionId } = await enviar('Target.attachToTarget', { targetId, flatten: true });
-      const p = pagina((metodo, params) => enviar(metodo, params, sessionId));
-      try {
-        await Promise.all(['Runtime', 'Log', 'Network', 'Page'].map(d => p.cdp(d + '.enable')));
-      } catch (erro) {
-        falhaDeInicializacao = erro;
-        throw erro;
-      }
-      await p.cdp('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'ws://*', 'wss://*', 'ftp://*'] });
-      await p.movimento('reduce');
+    const inicio = performance.now();
+    const tempos = { cliques: 0, ms: 0 };
+    await navegador.comPagina(async (cdp, erros) => {
+      const p = pagina(cdp, erros, tempos);
+      await Promise.all([
+        cdp('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'ws://*', 'wss://*', 'ftp://*'] }),
+        p.movimento('reduce')
+      ]);
+      medir('contexto+aba+CDP', inicio);
+      const carga = performance.now();
       await p.carregar();
+      medir('carregar', carga);
       await executar(p);
-    } finally {
-      await enviar('Target.disposeBrowserContext', { browserContextId });
-      assert.deepEqual(erros.splice(0), [], 'Erros do navegador');
-    }
+      if (process.env.CINEMATCH_TEMPOS) console.log(nome, tempos.cliques, 'lotes de cliques', Math.round(tempos.ms), 'ms');
+    });
   });
 }
 
