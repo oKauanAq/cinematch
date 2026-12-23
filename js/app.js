@@ -8,8 +8,10 @@
 
   /* ---------- 1) ESTADO (tudo vem do LocalStorage ao abrir) ---------- */
   const PREFS_PADRAO = { humor: '', generos: [], tempo: 120, idadeMax: 18 };
+  const copiarPrefs = p => Object.assign({}, p, { generos: Array.isArray(p.generos) ? p.generos.slice() : [] });
   const estado = {
-    prefs: Object.assign({}, PREFS_PADRAO, storage.ler('prefs', {})),
+    prefs: copiarPrefs(Object.assign({}, PREFS_PADRAO, storage.ler('prefs', {}))),
+    prefsRodada: null,                           // cópia das preferências usadas na rodada atual
     favoritos: storage.ler('favoritos', []),     // [id]
     historico: storage.ler('historico', []),     // [{ id, data }]
     avaliacoes: storage.ler('avaliacoes', {}),   // { id: 1..5 }
@@ -104,7 +106,7 @@
       grupo.append(h('button', {
         type: 'button', class: 'estrela' + (i <= nota ? ' estrela--on' : ''),
         'aria-label': i + (i === 1 ? ' estrela' : ' estrelas'), 'aria-pressed': String(i === nota),
-        onclick: () => avaliar(id, i === nota ? 0 : i)
+        onclick: () => avaliar(id, i === (estado.avaliacoes[id] || 0) ? 0 : i)
       }, '★'));
     }
     return grupo;
@@ -263,6 +265,21 @@
     toast('Títulos recusados voltaram para a fila.');
   }
 
+  /** Atualiza fila do Match, surpresa e sugestões na tela quando a faixa etária muda. */
+  function aoMudarIdade() {
+    montarFila();
+    if (abaDoHash() === 'match') renderMatch();
+    if (estado.surpresaAtual && estado.surpresaAtual.filme.idade > estado.prefs.idadeMax) {
+      fecharSurpresa();
+    }
+    const filtrados = estado.atuais.filter(p => p.filme.idade <= estado.prefs.idadeMax);
+    if (filtrados.length !== estado.atuais.length) {
+      estado.atuais = filtrados;
+      if (!estado.atuais.length) estado.resultadoAberto = false;
+      renderResultado({ animar: false });
+    }
+  }
+
   /** Atualiza botões de favorito no lugar, sem recriar cartões nem perder o foco. */
   function sincronizarBotoesFavorito(id) {
     const filme = porId(id);
@@ -298,14 +315,14 @@
     const filme = porId(id);
     if (!filme) return;
     const estavaFav = ehFavorito(id);
-    let eraRecusado = false;
+    const eraRecusado = estado.recusados.includes(id);
     let estavaNaFila = false;
 
     if (estavaFav) {
       estado.favoritos = estado.favoritos.filter(f => f !== id);
     } else {
       estado.favoritos.push(id);
-      eraRecusado = tirarRecusa(id, { recolocarNaFila: false });
+      if (eraRecusado) tirarRecusa(id, { recolocarNaFila: false });
       estavaNaFila = estado.fila.some(f => f.id === id);
       if (estavaNaFila) estado.fila = estado.fila.filter(f => f.id !== id);
     }
@@ -315,7 +332,7 @@
     toast(estavaFav ? filme.titulo + ' saiu dos favoritos.' : filme.titulo + ' foi para os favoritos!', () => {
       if (estavaFav) {
         if (!ehFavorito(id)) estado.favoritos.push(id);
-        tirarRecusa(id, { recolocarNaFila: false });
+        if (!eraRecusado) tirarRecusa(id, { recolocarNaFila: false });
         estado.fila = estado.fila.filter(f => f.id !== id);
       } else {
         estado.favoritos = estado.favoritos.filter(f => f !== id);
@@ -454,7 +471,9 @@
   /** Gera 3 recomendações (RF02). `novas` = true é o botão "Outras 3". */
   function gerarRecomendacoes(novas) {
     if (!novas) estado.vistosNaSessao.clear();
-    const { itens, reiniciou } = recommend.proximaRodada(estado.prefs, {
+    const prefsUsadas = copiarPrefs(estado.prefs);
+    estado.prefsRodada = prefsUsadas;
+    const { itens, reiniciou } = recommend.proximaRodada(prefsUsadas, {
       vistos: novas ? estado.vistosNaSessao : [],
       recusados: estado.recusados,
       quantidade: 3
@@ -480,7 +499,10 @@
     recusarTitulo(id);
 
     const idsNaTela = estado.atuais.map(p => p.filme.id);
-    const rodada = recommend.proximaRodada(estado.prefs, {
+    const prefsReposicao = Object.assign(copiarPrefs(estado.prefsRodada || estado.prefs), {
+      idadeMax: estado.prefs.idadeMax
+    });
+    const rodada = recommend.proximaRodada(prefsReposicao, {
       vistos: estado.vistosNaSessao,
       recusados: [...estado.recusados, ...idsNaTela],
       quantidade: 1
@@ -514,7 +536,8 @@
     toast(filme.titulo + ' recusado. Não vai mais aparecer.', () => {
       tirarRecusa(id);
       if (estado.atuais.map(p => p.filme.id).join(',') === idsAposTroca) {
-        estado.atuais = anteriores;
+        estado.atuais = anteriores.filter(p => p.filme.idade <= estado.prefs.idadeMax);
+        if (!estado.atuais.length) estado.resultadoAberto = false;
         renderResultado({ animar: false });
       }
       if (abaDoHash() === 'match') renderMatch();
@@ -523,11 +546,15 @@
 
   function renderResultado({ animar = false, destacarId = null } = {}) {
     const caixa = $('#resultado');
-    if (!estado.resultadoAberto && !estado.atuais.length) { caixa.hidden = true; return; }
+    const grade = $('#grade-resultado');
+    if (!estado.resultadoAberto && !estado.atuais.length) {
+      grade.replaceChildren();
+      caixa.hidden = true;
+      return;
+    }
     caixa.hidden = false;
     $('#btn-outras').disabled = estado.atuais.length === 0;
 
-    const grade = $('#grade-resultado');
     if (!estado.atuais.length) {
       grade.replaceChildren(
         h('div', { class: 'vazio' },
@@ -563,7 +590,7 @@
     const prefs = lerPrefsDoFormulario();
     estado.prefs = prefs;
     storage.salvar('prefs', prefs);
-    if (prefs.idadeMax !== idadeAnterior) montarFila();
+    if (prefs.idadeMax !== idadeAnterior) aoMudarIdade();
 
     const sorteado = recommend.surpreender(prefs, {
       recusados: estado.recusados,
@@ -1021,7 +1048,7 @@
       const idadeAnterior = estado.prefs.idadeMax;
       estado.prefs = prefs;
       storage.salvar('prefs', prefs);
-      if (prefs.idadeMax !== idadeAnterior) montarFila();
+      if (prefs.idadeMax !== idadeAnterior) aoMudarIdade();
       estado.vistosNaSessao.clear();
       gerarRecomendacoes(false);
       $('#resultado').scrollIntoView({ behavior: reduzMovimento() ? 'auto' : 'smooth', block: 'start' });
@@ -1032,14 +1059,14 @@
       const idadeAnterior = estado.prefs.idadeMax;
       const p = lerPrefsDoFormulario();
       estado.prefs = p; storage.salvar('prefs', p);
-      if (p.idadeMax !== idadeAnterior) montarFila();
+      if (p.idadeMax !== idadeAnterior) aoMudarIdade();
     });
     $('#btn-limpar-prefs').addEventListener('click', () => {
       const idadeAnterior = estado.prefs.idadeMax;
-      estado.prefs = Object.assign({}, PREFS_PADRAO);
+      estado.prefs = copiarPrefs(PREFS_PADRAO);
       storage.salvar('prefs', estado.prefs);
       aplicarPrefsNoFormulario(); mostrarErro('');
-      if (estado.prefs.idadeMax !== idadeAnterior) montarFila();
+      if (estado.prefs.idadeMax !== idadeAnterior) aoMudarIdade();
       toast('Escolhas limpas.');
     });
     $('#btn-surpresa').addEventListener('click', () => sortearSurpresa({ rolar: true }));
