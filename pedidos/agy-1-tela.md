@@ -1,3 +1,11 @@
+# REGRA DE EXECUÇÃO (leia primeiro)
+Esta sessão NÃO tem terminal. Qualquer comando (Bash, PowerShell, node, npm, python, git, grep, findstr, servidor, navegador) é negado automaticamente e ENCERRA a sessão com o trabalho perdido. A tentativa anterior terminou assim, sem mudar nada.
+- Use SOMENTE as ferramentas nativas de ler, procurar e editar arquivos.
+- Não existe AGENTS.md neste projeto; não procure. Não rode testes, não verifique sintaxe por comando e não abra o site: o revisor faz isso depois.
+- Grave cedo, nesta ordem: (1) index.html, (2) js/app.js, em edições por bloco, (3) css/style.css. Não deixe tudo para o fim.
+- Para conferir, releia os arquivos com a ferramenta de leitura.
+- Só termine com os TRÊS arquivos alterados e os 4 blocos completos.
+
 # Pedido ao Antigravity: tela do CineMatch v2
 
 HTML/CSS/JS puro, sem build, abre por file://. Leia inteiros: DECISOES.md, index.html, css/style.css, js/app.js, js/recommend.js, js/stats.js. A lógica já está pronta: USE-a, não a reescreva.
