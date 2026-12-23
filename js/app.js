@@ -230,6 +230,9 @@
     if (estavaNasSugestoes) {
       estado.atuais = estado.atuais.filter(p => p.filme.id !== id);
     }
+    if (estado.surpresaAtual && estado.surpresaAtual.filme.id === id) {
+      fecharSurpresa();
+    }
     renderMatchInfo();
     return { jaEstava, estavaNasSugestoes };
   }
@@ -245,13 +248,17 @@
   }
 
   /** Limpa todos os títulos recusados (usada no Match e no estado vazio de Descobrir/Surpresa). */
-  function esquecerRecusados() {
+  function esquecerRecusados({ focarResultado = false } = {}) {
     estado.recusados = [];
     storage.salvar('recusados', []);
     montarFila();
     renderMatch();
     if (estado.resultadoAberto && !estado.atuais.length && !validarPrefs(estado.prefs)) {
       gerarRecomendacoes(false);
+    }
+    if (focarResultado) {
+      const alvo = $('#grade-resultado .cartao__abrir') || $('#btn-surpresa');
+      if (alvo) alvo.focus({ preventScroll: true });
     }
     toast('Títulos recusados voltaram para a fila.');
   }
@@ -277,6 +284,9 @@
   /** Atualiza telas após favoritar sem reanimar sugestões, surpresa ou barras de estatística. */
   function sincronizarAposFavorito(id) {
     $('#cont-fav').textContent = estado.favoritos.length;
+    if (ehFavorito(id) && estado.surpresaAtual && !estado.surpresaVirada && estado.surpresaAtual.filme.id === id) {
+      fecharSurpresa();
+    }
     sincronizarBotoesFavorito(id);
     renderFavoritos({ animarBarras: false });
     renderMatchInfo();
@@ -469,14 +479,13 @@
 
     recusarTitulo(id);
 
-    const idsNaTela = new Set(estado.atuais.map(p => p.filme.id));
-    const vistos = new Set([...estado.vistosNaSessao, ...idsNaTela]);
+    const idsNaTela = estado.atuais.map(p => p.filme.id);
     const rodada = recommend.proximaRodada(estado.prefs, {
-      vistos,
-      recusados: estado.recusados,
+      vistos: estado.vistosNaSessao,
+      recusados: [...estado.recusados, ...idsNaTela],
       quantidade: 1
     });
-    const novo = rodada.itens.find(item => !idsNaTela.has(item.filme.id)) || null;
+    const novo = rodada.itens[0] || null;
     if (novo) {
       estado.vistosNaSessao.add(novo.filme.id);
       registrarHistorico([novo.filme.id]);
@@ -523,7 +532,7 @@
       grade.replaceChildren(
         h('div', { class: 'vazio' },
           h('p', {}, 'Nenhum título disponível com esses filtros — todos foram recusados.'),
-          h('button', { type: 'button', class: 'btn btn--secundario', onclick: esquecerRecusados }, 'Esquecer títulos recusados')
+          h('button', { type: 'button', class: 'btn btn--secundario', onclick: () => esquecerRecusados({ focarResultado: true }) }, 'Esquecer títulos recusados')
         )
       );
       return;
@@ -540,11 +549,21 @@
   }
 
   /* --- ME SURPREENDA --- */
+  function fecharSurpresa() {
+    estado.surpresaAberta = false;
+    estado.surpresaAtual = null;
+    estado.surpresaVirada = false;
+    $('#surpresa-palco').replaceChildren();
+    renderSurpresa();
+  }
+
   function sortearSurpresa({ rolar = true } = {}) {
     mostrarErro('');
+    const idadeAnterior = estado.prefs.idadeMax;
     const prefs = lerPrefsDoFormulario();
     estado.prefs = prefs;
     storage.salvar('prefs', prefs);
+    if (prefs.idadeMax !== idadeAnterior) montarFila();
 
     const sorteado = recommend.surpreender(prefs, {
       recusados: estado.recusados,
@@ -729,6 +748,9 @@
     if (aceitou) {
       if (!ehFavorito(filme.id)) { estado.favoritos.push(filme.id); storage.salvar('favoritos', estado.favoritos); }
       tirarRecusa(filme.id, { recolocarNaFila: false });
+      if (estado.surpresaAtual && !estado.surpresaVirada && estado.surpresaAtual.filme.id === filme.id) {
+        fecharSurpresa();
+      }
       sincronizarBotoesFavorito(filme.id);
       renderFavoritos({ animarBarras: false });
       toast(filme.titulo + ' → favoritos ♥');
@@ -996,8 +1018,10 @@
       const erro = validarPrefs(prefs);
       mostrarErro(erro);
       if (erro) return;
+      const idadeAnterior = estado.prefs.idadeMax;
       estado.prefs = prefs;
       storage.salvar('prefs', prefs);
+      if (prefs.idadeMax !== idadeAnterior) montarFila();
       estado.vistosNaSessao.clear();
       gerarRecomendacoes(false);
       $('#resultado').scrollIntoView({ behavior: reduzMovimento() ? 'auto' : 'smooth', block: 'start' });
@@ -1005,14 +1029,17 @@
     // Salva as escolhas assim que mudam (não se perde ao recarregar)
     $('#form-prefs').addEventListener('change', () => {
       mostrarErro('');
+      const idadeAnterior = estado.prefs.idadeMax;
       const p = lerPrefsDoFormulario();
       estado.prefs = p; storage.salvar('prefs', p);
-      if (abaDoHash() === 'match') montarFila();
+      if (p.idadeMax !== idadeAnterior) montarFila();
     });
     $('#btn-limpar-prefs').addEventListener('click', () => {
+      const idadeAnterior = estado.prefs.idadeMax;
       estado.prefs = Object.assign({}, PREFS_PADRAO);
       storage.salvar('prefs', estado.prefs);
       aplicarPrefsNoFormulario(); mostrarErro('');
+      if (estado.prefs.idadeMax !== idadeAnterior) montarFila();
       toast('Escolhas limpas.');
     });
     $('#btn-surpresa').addEventListener('click', () => sortearSurpresa({ rolar: true }));

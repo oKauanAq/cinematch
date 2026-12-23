@@ -174,12 +174,13 @@ legend small { color: var(--texto-suave); font-weight: 400; }
 
 .cartao { display: grid; grid-template-columns: 112px 1fr; gap: var(--esp-4); background: var(--superficie); border: 1px solid var(--borda); border-radius: var(--raio-g); padding: var(--esp-3); transition: transform .25s, border-color .25s, box-shadow .25s; animation: entrar .45s both; }
 .cartao--estatico { animation: none; }
-.cartao:hover { transform: translateY(-3px); border-color: var(--destaque); box-shadow: var(--sombra); }
 .cartao--sugestao {
   border-color: color-mix(in srgb, var(--destaque) 28%, var(--borda));
   background-image: linear-gradient(180deg, color-mix(in srgb, var(--destaque) 5%, transparent), transparent 42%);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--destaque) 10%, transparent);
 }
+.cartao:hover { transform: translateY(-3px); border-color: var(--destaque); box-shadow: var(--sombra); }
+.cartao--sugestao:hover { box-shadow: var(--sombra), inset 0 0 0 1px color-mix(in srgb, var(--destaque) 10%, transparent); }
 .cartao__poster { position: relative; }
 .cartao__corpo { display: flex; flex-direction: column; gap: var(--esp-2); min-width: 0; height: 100%; }
 .cartao__titulo { font-size: 1.25rem; }
