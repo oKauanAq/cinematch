@@ -1,5 +1,6 @@
 'use strict';
 const { spawn } = require('node:child_process');
+const { channel } = require('node:diagnostics_channel');
 const { existsSync } = require('node:fs');
 const { mkdtemp, readFile, rm } = require('node:fs/promises');
 const { tmpdir, homedir } = require('node:os');
@@ -29,12 +30,21 @@ async function conectar(perfil, processo, fim) {
     });
     const [porta, caminho] = arquivo.split(/\r?\n/);
     if (/^\d+$/.test(porta) && caminho?.startsWith('/devtools/browser/')) {
-      const socket = new WebSocket('ws://127.0.0.1:' + porta + caminho);
+      // O WebSocket do Node não expõe unref(). Desvincule só o TCP do CDP.
+      const conexoes = channel('undici:client:connected');
+      function desvincular({ socket }) {
+        if (socket.remoteAddress === '127.0.0.1' && socket.remotePort === Number(porta)) socket.unref();
+      }
+      let socket;
+      conexoes.subscribe(desvincular);
       try {
+        socket = new WebSocket('ws://127.0.0.1:' + porta + caminho);
         await once(socket, 'open', { signal: AbortSignal.timeout(Math.max(1, fim - Date.now())) });
       } catch (erro) {
-        socket.close();
+        socket?.close();
         throw Error('Falha na conexão WebSocket do CDP: ' + erro.message, { cause: erro });
+      } finally {
+        conexoes.unsubscribe(desvincular);
       }
       return socket;
     }
@@ -123,19 +133,40 @@ async function tentativa() {
   const perfil = await mkdtemp(join(tmpdir(), 'cinematch-'));
   const fim = Date.now() + 6000;
   let processo, socket, saida, diagnostico = '';
+  function avisar(mensagem) {
+    console.error(`Aviso de limpeza (PID ${processo?.pid ?? 'indisponível'}, perfil ${perfil}): ${mensagem}`);
+  }
+  function esperarSaida(ms) {
+    return Promise.race([saida, aguardar(ms, false, { ref: false })]);
+  }
   async function fechar() {
     try {
       if (socket?.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ id: 0, method: 'Browser.close' }));
       }
-      if (saida && !await Promise.race([saida, aguardar(1500, false, { ref: false })])) {
+    } catch (erro) {
+      avisar('Falha em Browser.close: ' + erro.message);
+    }
+    if (saida && !await esperarSaida(8000)) {
+      try {
         processo.kill('SIGKILL');
-        if (!await Promise.race([saida, aguardar(3000, false, { ref: false })])) throw Error('Navegador não encerrou');
+      } catch (erro) {
+        avisar('Falha ao enviar SIGKILL: ' + erro.message);
       }
-    } finally {
+      if (!await esperarSaida(20000)) avisar('Navegador não encerrou em 20 s após SIGKILL');
+    }
+    processo?.unref();
+    processo?.stderr?.unref();
+    processo?.stderr?.destroy();
+    try {
       socket?.close();
-      processo?.stderr?.destroy();
+    } catch (erro) {
+      avisar('Falha ao fechar o WebSocket: ' + erro.message);
+    }
+    try {
       await rm(perfil, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    } catch (erro) {
+      avisar('Falha ao apagar o perfil temporário: ' + erro.message);
     }
   }
   try {
@@ -152,7 +183,10 @@ async function tentativa() {
     processo.stderr.on('data', dados => { diagnostico = (diagnostico + dados).slice(-1200); });
     saida = new Promise(resolve => {
       processo.once('exit', () => resolve(true));
-      processo.once('error', () => resolve(true));
+      processo.on('error', erro => {
+        if (!processo.pid) resolve(true); // Falha de spawn, sem filho para esperar.
+        else avisar(erro.message);
+      });
     });
     await once(processo, 'spawn');
     socket = await conectar(perfil, processo, fim);

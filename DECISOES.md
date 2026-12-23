@@ -36,3 +36,5 @@ Decididas pelo Claude Code, com autorização do Kauãn para não consultar. Div
 21. **A surpresa também é sugestão:** se o título dela for recusado em outra tela, o cartão some, mesmo ainda de costas.
 22. **O Match passou a respeitar a faixa etária na hora.** Era um defeito antigo: com "Livre / 10", ele mostrava 64 títulos em vez de 16 até recarregar a página.
 23. A primeira ida ao Antigravity parou sem mudar nada, porque ele tentou usar o terminal, bloqueado pela ponte. As permissões não foram afrouxadas; o pedido passou a proibir comandos e a segunda ida funcionou.
+24. **Um navegador só para todos os testes de tela**, com contexto separado por teste. Com três ao mesmo tempo, uma rodada falhou na abertura do Chrome. Só a abertura pode ser repetida (uma vez); teste que falha nunca é repetido.
+25. **Demora para fechar o navegador vira aviso, não falha.** Neste Windows o Chrome às vezes leva mais de 20 s para sair, mesmo encerrado à força; isso não diz nada sobre o site.
