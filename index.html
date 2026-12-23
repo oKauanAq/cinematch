@@ -97,9 +97,17 @@
         <p class="erro" id="erro-prefs" role="alert" hidden></p>
         <div class="prefs__acoes">
           <button type="submit" class="btn btn--primario btn--grande">Recomendar 3 títulos</button>
+          <button type="button" class="btn btn--secundario btn--grande" id="btn-surpresa">🎁 Me surpreenda</button>
           <button type="button" class="btn btn--fantasma" id="btn-limpar-prefs">Limpar escolhas</button>
         </div>
       </form>
+
+      <section id="surpresa" class="surpresa" aria-labelledby="t-surpresa" hidden>
+        <div class="secao-cab">
+          <h2 id="t-surpresa">Sua surpresa</h2>
+        </div>
+        <div class="surpresa__palco" id="surpresa-palco"></div>
+      </section>
 
       <section id="resultado" class="resultado" aria-labelledby="t-resultado" aria-live="polite" hidden>
         <div class="secao-cab">
@@ -225,6 +233,7 @@
 
   <script src="js/storage.js"></script>
   <script src="js/movies.js"></script>
+  <script src="js/stats.js"></script>
   <script src="js/recommend.js"></script>
   <script src="js/api.js"></script>
   <script src="js/app.js"></script>

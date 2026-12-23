@@ -3,7 +3,7 @@
    4) telas (descobrir, match, buscar, favoritos, histórico)  5) tema/configurações  6) início. */
 (function () {
   'use strict';
-  const { storage, movies, recommend, api } = window.CM;
+  const { storage, movies, recommend, stats, api } = window.CM;
   const { lista, generos: TODOS_GENEROS, humores: HUMORES, porId, formatarDuracao } = movies;
 
   /* ---------- 1) ESTADO (tudo vem do LocalStorage ao abrir) ---------- */
@@ -15,8 +15,13 @@
     avaliacoes: storage.ler('avaliacoes', {}),   // { id: 1..5 }
     recusados: storage.ler('recusados', []),     // [id] — não voltam nas recomendações
     vistosNaSessao: new Set(),                   // para "Outras 3" não repetir
-    atuais: [],                                  // as 3 sugestões na tela
-    fila: []                                     // fila do modo Match
+    atuais: [],                                  // sugestões na tela
+    resultadoAberto: false,                      // mantém #resultado aberto quando fica vazio
+    fila: [],                                    // fila do modo Match
+    surpresaVistos: new Set(),                   // vistos exclusivos da seção Me surpreenda
+    surpresaAtual: null,                         // { filme, compatibilidade, motivo } | null
+    surpresaVirada: false,                       // se o cartão da surpresa já foi virado
+    surpresaAberta: false                        // se #surpresa está visível
   };
   const LIMITE_HISTORICO = 30;
 
@@ -105,18 +110,39 @@
     return grupo;
   }
 
-  /** Cartão de título. opcoes: { motivo, estrelas } */
-  function cartaoEl(filme, opcoes = {}) {
+  /** Selo de compatibilidade (0..100). Se null, não exibe porcentagem. */
+  function compatEl(valor) {
+    if (valor == null) return null;
+    const pct = Math.max(0, Math.min(100, Math.round(valor)));
+    return h('div', { class: 'compat' },
+      h('span', { class: 'compat__valor' }, pct + '% compatível'),
+      h('span', { class: 'compat__trilho', 'aria-hidden': 'true' },
+        h('span', { class: 'compat__barra', style: 'width:' + pct + '%' })
+      )
+    );
+  }
+
+  /** Botão de favoritar reutilizável (atualizado no lugar ao favoritar). */
+  function botaoFavEl(filme) {
     const fav = ehFavorito(filme.id);
-    const botaoFav = h('button', {
-      type: 'button', class: 'btn-fav' + (fav ? ' btn-fav--on' : ''),
+    return h('button', {
+      type: 'button',
+      class: 'btn-fav' + (fav ? ' btn-fav--on' : ''),
+      'data-fav-id': filme.id,
       'aria-pressed': String(fav),
       'aria-label': (fav ? 'Remover dos favoritos: ' : 'Adicionar aos favoritos: ') + filme.titulo,
       onclick: () => alternarFavorito(filme.id)
     }, fav ? '♥' : '♡');
+  }
 
-    return h('article', { class: 'cartao', 'data-id': filme.id },
-      h('div', { class: 'cartao__poster' }, posterEl(filme), botaoFav),
+  /** Cartão de título. opcoes: { motivo, compatibilidade, estrelas, aoRecusar, classeExtra, semAnimacao } */
+  function cartaoEl(filme, opcoes = {}) {
+    const classes = ['cartao'];
+    if (opcoes.classeExtra) classes.push(opcoes.classeExtra);
+    if (opcoes.semAnimacao) classes.push('cartao--estatico');
+
+    return h('article', { class: classes.join(' '), 'data-id': filme.id },
+      h('div', { class: 'cartao__poster' }, posterEl(filme), botaoFavEl(filme)),
       h('div', { class: 'cartao__corpo' },
         h('h3', { class: 'cartao__titulo' },
           h('button', { type: 'button', class: 'cartao__abrir', 'aria-haspopup': 'dialog', onclick: () => abrirDetalhe(filme.id) }, filme.titulo)),
@@ -125,9 +151,18 @@
           ' · ' + formatarDuracao(filme.duracao) + (filme.tipo === 'série' ? '/ep' : '') +
           ' · ' + (filme.idade ? filme.idade + '+' : 'Livre')),
         h('p', { class: 'cartao__cat' }, filme.generos.join(' · ')),
+        compatEl(opcoes.compatibilidade),
         opcoes.motivo ? h('p', { class: 'cartao__motivo' }, opcoes.motivo) : null,
         h('p', { class: 'cartao__sinopse' }, filme.sinopse),
-        opcoes.estrelas ? estrelasEl(filme.id) : null
+        opcoes.estrelas ? estrelasEl(filme.id) : null,
+        opcoes.aoRecusar ? h('div', { class: 'cartao__acoes' },
+          h('button', {
+            type: 'button',
+            class: 'btn btn--fantasma btn-recusar-sugestao',
+            'aria-label': 'Não quero ver: ' + filme.titulo,
+            onclick: opcoes.aoRecusar
+          }, 'Não quero ver')
+        ) : null
       )
     );
   }
@@ -175,22 +210,129 @@
 
   /* ---------- AÇÕES SOBRE OS DADOS ---------- */
 
+  /** Devolve um título à fila do Match se ainda for elegível e não estiver nela. */
+  function recolocarNaFilaMatch(id) {
+    const filme = porId(id);
+    if (!filme || ehFavorito(id) || estado.recusados.includes(id)) return;
+    if (filme.idade > estado.prefs.idadeMax) return;
+    if (!estado.fila.some(f => f.id === id)) estado.fila.unshift(filme);
+  }
+
+  /** Função central para recusar um título: salva sem duplicar, tira do Match e das sugestões. */
+  function recusarTitulo(id) {
+    const jaEstava = estado.recusados.includes(id);
+    if (!jaEstava) {
+      estado.recusados.push(id);
+      storage.salvar('recusados', estado.recusados);
+    }
+    estado.fila = estado.fila.filter(f => f.id !== id);
+    const estavaNasSugestoes = estado.atuais.some(p => p.filme.id === id);
+    if (estavaNasSugestoes) {
+      estado.atuais = estado.atuais.filter(p => p.filme.id !== id);
+    }
+    renderMatchInfo();
+    return { jaEstava, estavaNasSugestoes };
+  }
+
+  /** Função central para tirar um título da lista de recusados. */
+  function tirarRecusa(id, { recolocarNaFila = true } = {}) {
+    if (!estado.recusados.includes(id)) return false;
+    estado.recusados = estado.recusados.filter(x => x !== id);
+    storage.salvar('recusados', estado.recusados);
+    if (recolocarNaFila) recolocarNaFilaMatch(id);
+    renderMatchInfo();
+    return true;
+  }
+
+  /** Limpa todos os títulos recusados (usada no Match e no estado vazio de Descobrir/Surpresa). */
+  function esquecerRecusados() {
+    estado.recusados = [];
+    storage.salvar('recusados', []);
+    montarFila();
+    renderMatch();
+    if (estado.resultadoAberto && !estado.atuais.length && !validarPrefs(estado.prefs)) {
+      gerarRecomendacoes(false);
+    }
+    toast('Títulos recusados voltaram para a fila.');
+  }
+
+  /** Atualiza botões de favorito no lugar, sem recriar cartões nem perder o foco. */
+  function sincronizarBotoesFavorito(id) {
+    const filme = porId(id);
+    if (!filme) return;
+    const fav = ehFavorito(id);
+    $$('[data-fav-id]').forEach(btn => {
+      if (btn.dataset.favId !== id) return;
+      btn.setAttribute('aria-pressed', String(fav));
+      btn.textContent = fav ? '♥' : '♡';
+      if (btn.hasAttribute('data-fav-hist')) {
+        btn.setAttribute('aria-label', (fav ? 'Remover dos favoritos: ' : 'Favoritar: ') + filme.titulo);
+      } else {
+        btn.classList.toggle('btn-fav--on', fav);
+        btn.setAttribute('aria-label', (fav ? 'Remover dos favoritos: ' : 'Adicionar aos favoritos: ') + filme.titulo);
+      }
+    });
+  }
+
+  /** Atualiza telas após favoritar sem reanimar sugestões, surpresa ou barras de estatística. */
+  function sincronizarAposFavorito(id) {
+    $('#cont-fav').textContent = estado.favoritos.length;
+    sincronizarBotoesFavorito(id);
+    renderFavoritos({ animarBarras: false });
+    renderMatchInfo();
+    if (abaDoHash() === 'match') renderMatch();
+  }
+
   /** Adiciona/remove favorito (RF03/RF04), com toast e "Desfazer". */
   function alternarFavorito(id) {
     const filme = porId(id);
-    const estava = ehFavorito(id);
-    if (estava) estado.favoritos = estado.favoritos.filter(f => f !== id);
-    else estado.favoritos.push(id);
+    if (!filme) return;
+    const estavaFav = ehFavorito(id);
+    let eraRecusado = false;
+    let estavaNaFila = false;
+
+    if (estavaFav) {
+      estado.favoritos = estado.favoritos.filter(f => f !== id);
+    } else {
+      estado.favoritos.push(id);
+      eraRecusado = tirarRecusa(id, { recolocarNaFila: false });
+      estavaNaFila = estado.fila.some(f => f.id === id);
+      if (estavaNaFila) estado.fila = estado.fila.filter(f => f.id !== id);
+    }
     storage.salvar('favoritos', estado.favoritos);
-    toast(estava ? filme.titulo + ' saiu dos favoritos.' : filme.titulo + ' foi para os favoritos!',
-      () => alternarFavorito(id));
-    atualizarTudo();
+    sincronizarAposFavorito(id);
+
+    toast(estavaFav ? filme.titulo + ' saiu dos favoritos.' : filme.titulo + ' foi para os favoritos!', () => {
+      if (estavaFav) {
+        if (!ehFavorito(id)) estado.favoritos.push(id);
+        tirarRecusa(id, { recolocarNaFila: false });
+        estado.fila = estado.fila.filter(f => f.id !== id);
+      } else {
+        estado.favoritos = estado.favoritos.filter(f => f !== id);
+        if (eraRecusado) {
+          const { estavaNasSugestoes } = recusarTitulo(id);
+          if (estavaNasSugestoes) renderResultado({ animar: false });
+        } else if (estavaNaFila) {
+          recolocarNaFilaMatch(id);
+        }
+      }
+      storage.salvar('favoritos', estado.favoritos);
+      sincronizarAposFavorito(id);
+    });
   }
 
   function avaliar(id, nota) {
     if (nota) estado.avaliacoes[id] = nota; else delete estado.avaliacoes[id];
     storage.salvar('avaliacoes', estado.avaliacoes);
-    renderFavoritos();
+    const grupo = $$('#grade-fav .cartao').find(c => c.dataset.id === id);
+    if (grupo) {
+      $$('.estrela', grupo).forEach((btn, idx) => {
+        const i = idx + 1;
+        btn.classList.toggle('estrela--on', i <= nota);
+        btn.setAttribute('aria-pressed', String(i === nota));
+      });
+    }
+    renderEstatisticas(estado.favoritos.map(porId).filter(Boolean), { animarBarras: false });
   }
 
   /** Registra no histórico (RF05): mais recente primeiro, sem duplicar, máx. 30. */
@@ -204,13 +346,20 @@
     storage.salvar('historico', estado.historico);
   }
 
-  /** Re-renderiza o que depende de favoritos (cartões visíveis, contador, listas). */
+  /** Re-renderiza todas as telas (ex.: quando a chave do TMDb muda). */
   function atualizarTudo() {
     $('#cont-fav').textContent = estado.favoritos.length;
-    renderResultado();
+    renderResultado({ animar: false });
     renderBusca();
-    renderFavoritos();
+    renderFavoritos({ animarBarras: false });
     renderMatchInfo();
+    if (estado.surpresaVirada && estado.surpresaAtual) {
+      const caixaPoster = $('#surpresa .surpresa__frente .cartao__poster');
+      if (caixaPoster) {
+        const posterAntigo = $('.poster', caixaPoster);
+        if (posterAntigo) posterAntigo.replaceWith(posterEl(estado.surpresaAtual.filme));
+      }
+    }
   }
 
   /* ---------- 4) TELAS ---------- */
@@ -226,7 +375,7 @@
       if (ativa) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
     if (nome === 'historico') renderHistorico();
-    if (nome === 'favoritos') renderFavoritos();
+    if (nome === 'favoritos') renderFavoritos({ animarBarras: true });
     if (nome === 'match') renderMatch();
     document.title = 'CineMatch — ' + nome.charAt(0).toUpperCase() + nome.slice(1);
     if (mover) { window.scrollTo({ top: 0 }); $('#conteudo').focus({ preventScroll: true }); }
@@ -286,28 +435,257 @@
     e.hidden = !msg;
   }
 
-  /** Gera 3 recomendações (RF02). `novas` = true é o botão "Outras 3". */
-  function gerarRecomendacoes(novas) {
-    const excluir = new Set([...estado.recusados, ...(novas ? estado.vistosNaSessao : [])]);
-    let picks = recommend.recomendar(estado.prefs, { excluir, quantidade: 3 });
-    if (picks.length < 3 && novas) {
-      // acabou o estoque: recomeça a rodada, avisando o usuário
-      estado.vistosNaSessao.clear();
-      picks = recommend.recomendar(estado.prefs, { excluir: new Set(estado.recusados), quantidade: 3 });
-      toast('Você já viu tudo que combina — recomeçando a lista.');
-    }
-    estado.atuais = picks;
-    picks.forEach(p => estado.vistosNaSessao.add(p.filme.id));
-    registrarHistorico(picks.map(p => p.filme.id));
-    renderResultado();
+  function ordenarSugestoes(itens) {
+    return itens.sort((a, b) =>
+      ((b.compatibilidade ?? -1) - (a.compatibilidade ?? -1)) || (b.filme.nota - a.filme.nota)
+    );
   }
 
-  function renderResultado() {
+  /** Gera 3 recomendações (RF02). `novas` = true é o botão "Outras 3". */
+  function gerarRecomendacoes(novas) {
+    if (!novas) estado.vistosNaSessao.clear();
+    const { itens, reiniciou } = recommend.proximaRodada(estado.prefs, {
+      vistos: novas ? estado.vistosNaSessao : [],
+      recusados: estado.recusados,
+      quantidade: 3
+    });
+    if (reiniciou) {
+      estado.vistosNaSessao.clear();
+      toast('Você já viu tudo que combina — recomeçando a lista.');
+    }
+    estado.atuais = itens;
+    estado.resultadoAberto = true;
+    itens.forEach(p => estado.vistosNaSessao.add(p.filme.id));
+    if (itens.length) registrarHistorico(itens.map(p => p.filme.id));
+    renderResultado({ animar: true });
+  }
+
+  /** Recusa uma sugestão na tela, tenta repor por outra não vista e mantém o foco útil. */
+  function recusarSugestao(id) {
+    const filme = porId(id);
+    if (!filme) return;
+    const idx = estado.atuais.findIndex(p => p.filme.id === id);
+    const anteriores = estado.atuais.slice();
+
+    recusarTitulo(id);
+
+    const idsNaTela = new Set(estado.atuais.map(p => p.filme.id));
+    const vistos = new Set([...estado.vistosNaSessao, ...idsNaTela]);
+    const rodada = recommend.proximaRodada(estado.prefs, {
+      vistos,
+      recusados: estado.recusados,
+      quantidade: 1
+    });
+    const novo = rodada.itens.find(item => !idsNaTela.has(item.filme.id)) || null;
+    if (novo) {
+      estado.vistosNaSessao.add(novo.filme.id);
+      registrarHistorico([novo.filme.id]);
+      estado.atuais.push(novo);
+      ordenarSugestoes(estado.atuais);
+    }
+
+    const idsAposTroca = estado.atuais.map(p => p.filme.id).join(',');
+    renderResultado({ animar: false, destacarId: novo ? novo.filme.id : null });
+
+    // Mantém o foco em um controle útil dentro de #resultado (nunca cai no body)
+    const grade = $('#grade-resultado');
+    let alvoFoco = null;
+    if (novo) {
+      const cartaoNovo = $$('.cartao', grade).find(c => c.dataset.id === novo.filme.id);
+      if (cartaoNovo) alvoFoco = $('.cartao__abrir', cartaoNovo);
+    }
+    if (!alvoFoco && estado.atuais.length) {
+      const cartoes = $$('.cartao', grade);
+      const alvo = cartoes[Math.min(Math.max(idx, 0), cartoes.length - 1)];
+      if (alvo) alvoFoco = $('.cartao__abrir', alvo);
+    }
+    if (!alvoFoco) alvoFoco = $('button', grade) || $('#btn-outras');
+    if (alvoFoco) alvoFoco.focus({ preventScroll: true });
+
+    toast(filme.titulo + ' recusado. Não vai mais aparecer.', () => {
+      tirarRecusa(id);
+      if (estado.atuais.map(p => p.filme.id).join(',') === idsAposTroca) {
+        estado.atuais = anteriores;
+        renderResultado({ animar: false });
+      }
+      if (abaDoHash() === 'match') renderMatch();
+    });
+  }
+
+  function renderResultado({ animar = false, destacarId = null } = {}) {
     const caixa = $('#resultado');
-    if (!estado.atuais.length) { caixa.hidden = true; return; }
+    if (!estado.resultadoAberto && !estado.atuais.length) { caixa.hidden = true; return; }
     caixa.hidden = false;
-    $('#grade-resultado').replaceChildren(
-      ...estado.atuais.map(p => cartaoEl(p.filme, { motivo: p.motivo })));
+    $('#btn-outras').disabled = estado.atuais.length === 0;
+
+    const grade = $('#grade-resultado');
+    if (!estado.atuais.length) {
+      grade.replaceChildren(
+        h('div', { class: 'vazio' },
+          h('p', {}, 'Nenhum título disponível com esses filtros — todos foram recusados.'),
+          h('button', { type: 'button', class: 'btn btn--secundario', onclick: esquecerRecusados }, 'Esquecer títulos recusados')
+        )
+      );
+      return;
+    }
+    grade.replaceChildren(
+      ...estado.atuais.map(p => cartaoEl(p.filme, {
+        motivo: p.motivo,
+        compatibilidade: p.compatibilidade,
+        aoRecusar: () => recusarSugestao(p.filme.id),
+        classeExtra: 'cartao--sugestao',
+        semAnimacao: !animar && p.filme.id !== destacarId
+      }))
+    );
+  }
+
+  /* --- ME SURPREENDA --- */
+  function sortearSurpresa({ rolar = true } = {}) {
+    mostrarErro('');
+    const prefs = lerPrefsDoFormulario();
+    estado.prefs = prefs;
+    storage.salvar('prefs', prefs);
+
+    const sorteado = recommend.surpreender(prefs, {
+      recusados: estado.recusados,
+      favoritos: estado.favoritos,
+      vistos: estado.surpresaVistos
+    });
+
+    estado.surpresaAberta = true;
+    estado.surpresaVirada = false;
+
+    if (!sorteado) {
+      estado.surpresaAtual = null;
+      renderSurpresa({ rolar });
+      return;
+    }
+
+    if (sorteado.reiniciou) estado.surpresaVistos.clear();
+    estado.surpresaVistos.add(sorteado.filme.id);
+    estado.surpresaAtual = sorteado;
+    renderSurpresa({ rolar });
+  }
+
+  function renderSurpresa({ rolar = false } = {}) {
+    const secao = $('#surpresa');
+    if (!estado.surpresaAberta) { secao.hidden = true; return; }
+    secao.hidden = false;
+
+    const palco = $('#surpresa-palco');
+    if (!estado.surpresaAtual) {
+      const btnEsquecer = estado.recusados.length
+        ? h('button', {
+            type: 'button',
+            class: 'btn btn--secundario',
+            onclick: () => { esquecerRecusados(); sortearSurpresa({ rolar: false }); }
+          }, 'Esquecer títulos recusados')
+        : null;
+      palco.replaceChildren(
+        h('div', { class: 'vazio' },
+          h('p', {}, 'Não há mais títulos novos para surpreender com os filtros atuais.'),
+          btnEsquecer
+        )
+      );
+      if (rolar) secao.scrollIntoView({ behavior: reduzMovimento() ? 'auto' : 'smooth', block: 'start' });
+      (btnEsquecer || $('#btn-surpresa')).focus({ preventScroll: true });
+      return;
+    }
+
+    const costas = h('button', {
+      type: 'button',
+      class: 'surpresa__costas',
+      'aria-label': 'Virar o cartão e revelar a surpresa',
+      onclick: virarSurpresa
+    },
+      h('span', { class: 'surpresa__etiqueta', 'aria-hidden': 'true' }, 'Sessão Surpresa · CineMatch'),
+      h('span', { class: 'surpresa__emblema', 'aria-hidden': 'true' }, '★'),
+      h('span', { class: 'surpresa__chamada' }, 'Toque para virar'),
+      h('span', { class: 'surpresa__sub', 'aria-hidden': 'true' }, 'Ingresso especial — revele seu próximo play')
+    );
+
+    // Frente entra vazia no DOM para não vazar o título antes da virada
+    const frente = h('article', {
+      class: 'surpresa__frente',
+      inert: true,
+      'aria-hidden': 'true'
+    });
+
+    const cartao = h('div', { class: 'surpresa__cartao' }, costas, frente);
+    palco.replaceChildren(h('div', { class: 'surpresa__cena' }, cartao));
+
+    if (rolar) secao.scrollIntoView({ behavior: reduzMovimento() ? 'auto' : 'smooth', block: 'start' });
+    costas.focus({ preventScroll: true });
+  }
+
+  function virarSurpresa() {
+    if (estado.surpresaVirada || !estado.surpresaAtual) return;
+    const cartao = $('#surpresa .surpresa__cartao');
+    const costas = $('#surpresa .surpresa__costas');
+    const frente = $('#surpresa .surpresa__frente');
+    if (!cartao || !costas || !frente) return;
+
+    estado.surpresaVirada = true;
+    const { filme, compatibilidade, motivo } = estado.surpresaAtual;
+    registrarHistorico([filme.id]);
+
+    const btnTitulo = h('button', {
+      type: 'button',
+      class: 'cartao__abrir',
+      'aria-haspopup': 'dialog',
+      onclick: () => abrirDetalhe(filme.id)
+    }, filme.titulo);
+
+    frente.dataset.id = filme.id;
+    frente.replaceChildren(
+      h('div', { class: 'cartao__poster' }, posterEl(filme), botaoFavEl(filme)),
+      h('div', { class: 'cartao__corpo' },
+        h('h3', { class: 'cartao__titulo' }, btnTitulo),
+        h('p', { class: 'cartao__meta' },
+          h('span', { class: 'nota', title: 'Nota de referência' }, '★ ' + filme.nota.toFixed(1)),
+          ' · ' + formatarDuracao(filme.duracao) + (filme.tipo === 'série' ? '/ep' : '') +
+          ' · ' + (filme.idade ? filme.idade + '+' : 'Livre')),
+        h('p', { class: 'cartao__cat' }, filme.generos.join(' · ')),
+        compatEl(compatibilidade),
+        motivo ? h('p', { class: 'cartao__motivo' }, motivo) : null,
+        h('p', { class: 'cartao__sinopse' }, filme.sinopse),
+        h('div', { class: 'cartao__acoes surpresa__acoes' },
+          h('button', {
+            type: 'button',
+            class: 'btn btn--fantasma btn-recusar-surpresa',
+            'aria-label': 'Não quero ver: ' + filme.titulo,
+            onclick: () => recusarSurpresa(filme.id)
+          }, 'Não quero ver'),
+          h('button', {
+            type: 'button',
+            id: 'btn-outra-surpresa',
+            class: 'btn btn--primario',
+            onclick: () => sortearSurpresa({ rolar: false })
+          }, 'Outra surpresa')
+        )
+      )
+    );
+
+    frente.inert = false;
+    frente.removeAttribute('inert');
+    frente.removeAttribute('aria-hidden');
+    costas.inert = true;
+    costas.setAttribute('inert', '');
+    costas.setAttribute('aria-hidden', 'true');
+    cartao.classList.add('surpresa__cartao--virado');
+    btnTitulo.focus({ preventScroll: true });
+  }
+
+  function recusarSurpresa(id) {
+    const filme = porId(id);
+    if (!filme) return;
+    const { estavaNasSugestoes } = recusarTitulo(id);
+    if (estavaNasSugestoes) renderResultado({ animar: false });
+    toast(filme.titulo + ' recusado. Não vai mais aparecer.', () => {
+      tirarRecusa(id);
+      if (abaDoHash() === 'match') renderMatch();
+    });
+    sortearSurpresa({ rolar: false });
   }
 
   /* --- MATCH --- */
@@ -350,14 +728,15 @@
     const filme = estado.fila.shift();
     if (aceitou) {
       if (!ehFavorito(filme.id)) { estado.favoritos.push(filme.id); storage.salvar('favoritos', estado.favoritos); }
+      tirarRecusa(filme.id, { recolocarNaFila: false });
+      sincronizarBotoesFavorito(filme.id);
+      renderFavoritos({ animarBarras: false });
       toast(filme.titulo + ' → favoritos ♥');
     } else {
-      estado.recusados.push(filme.id);
-      storage.salvar('recusados', estado.recusados);
+      const { estavaNasSugestoes } = recusarTitulo(filme.id);
+      if (estavaNasSugestoes) renderResultado({ animar: false });
       toast(filme.titulo + ' recusado. Não vai mais aparecer.', () => {
-        estado.recusados = estado.recusados.filter(x => x !== filme.id);
-        storage.salvar('recusados', estado.recusados);
-        estado.fila.unshift(filme);
+        tirarRecusa(filme.id);
         renderMatch();
       });
     }
@@ -416,52 +795,92 @@
     nome: (a, b) => a.titulo.localeCompare(b.titulo, 'pt-BR')
   };
 
-  function renderFavoritos() {
+  function renderListaFavoritos(todos) {
+    const genero = $('#fav-genero').value;
+    const ordem = $('#fav-ordem').value;
+    const filtrados = genero ? todos.filter(f => f.generos.includes(genero)) : todos.slice();
+    if (ORDENS[ordem]) filtrados.sort(ORDENS[ordem]); else filtrados.reverse(); // "recente" = último salvo primeiro
+
+    $('#grade-fav').replaceChildren(...(filtrados.length || !todos.length
+      ? filtrados.map(f => cartaoEl(f, { estrelas: true, semAnimacao: true }))
+      : [h('p', { class: 'vazio' }, 'Nenhum favorito nesse gênero. Escolha "Todos" para ver a lista completa.')]));
+  }
+
+  function renderFavoritos({ animarBarras = false } = {}) {
     const todos = estado.favoritos.map(porId).filter(Boolean);
     $('#vazio-fav').hidden = todos.length > 0;
     $('#fav-barra').hidden = todos.length === 0;
     $('#btn-decide').disabled = todos.length < 2;
 
-    // filtro por gênero e ordenação (a estatística sempre usa a lista completa)
-    const genero = $('#fav-genero').value;
-    const ordem = $('#fav-ordem').value;
-    const lista = genero ? todos.filter(f => f.generos.includes(genero)) : todos.slice();
-    if (ORDENS[ordem]) lista.sort(ORDENS[ordem]); else lista.reverse(); // "recente" = último salvo primeiro
-
-    $('#grade-fav').replaceChildren(...(lista.length || !todos.length
-      ? lista.map(f => cartaoEl(f, { estrelas: true }))
-      : [h('p', { class: 'vazio' }, 'Nenhum favorito nesse gênero. Escolha "Todos" para ver a lista completa.')]));
-    renderEstatisticas(todos);
+    renderListaFavoritos(todos);
+    renderEstatisticas(todos, { animarBarras });
   }
 
-  function renderEstatisticas(favs) {
+  function renderEstatisticas(favs, { animarBarras = false } = {}) {
     const caixa = $('#estatisticas');
     caixa.hidden = favs.length === 0;
     if (!favs.length) return;
 
-    const porGenero = {};
-    favs.forEach(f => f.generos.forEach(g => { porGenero[g] = (porGenero[g] || 0) + 1; }));
-    const ordenado = Object.entries(porGenero).sort((a, b) => b[1] - a[1]);
-    const maximo = ordenado[0][1];
-    const minutos = favs.reduce((s, f) => s + f.duracao, 0);
-    const notas = Object.values(estado.avaliacoes);
-    const media = notas.length ? (notas.reduce((a, b) => a + b, 0) / notas.length).toFixed(1) : '—';
+    const resumo = stats.resumir(favs, estado.avaliacoes);
+    const maximo = resumo.generos.length ? resumo.generos[0].quantidade : 1;
+
+    const partesTempo = [];
+    if (resumo.filmes > 0) {
+      partesTempo.push(
+        resumo.filmes + (resumo.filmes === 1 ? ' filme' : ' filmes') +
+        ' (' + formatarDuracao(resumo.minutosFilmes) + ')'
+      );
+    }
+    if (resumo.series > 0) {
+      partesTempo.push(
+        (resumo.series === 1
+          ? '1 episódio de 1 série'
+          : '1 episódio de cada uma das ' + resumo.series + ' séries') +
+        ' (' + formatarDuracao(resumo.minutosSeries) + ')'
+      );
+    }
+    const explicacaoTempo = partesTempo.join(' + ');
 
     const numero = (valor, rotulo) => h('div', { class: 'stat' }, h('strong', {}, valor), h('span', {}, rotulo));
-    const barras = h('ul', { class: 'barras', 'aria-label': 'Favoritos por gênero' },
-      ordenado.slice(0, 6).map(([g, n]) => h('li', {},
-        h('span', { class: 'barras__nome' }, g),
-        h('span', { class: 'barras__trilho' }, h('span', { class: 'barras__valor', style: 'width:' + (n / maximo * 100) + '%' })),
-        h('span', { class: 'barras__n' }, String(n)))));
+    const animar = animarBarras && !reduzMovimento();
+
+    const barras = h('ul', {
+      class: 'barras' + (animar ? ' barras--animar' : ''),
+      'aria-label': 'Favoritos por gênero'
+    },
+      resumo.generos.map(g => {
+        const pct = Math.max(0, Math.min(100, (g.quantidade / maximo) * 100));
+        const rotulo = g.quantidade + (g.quantidade === 1 ? ' título' : ' títulos') + ' · ' + formatarDuracao(g.minutos);
+        return h('li', {},
+          h('span', { class: 'barras__nome' }, g.genero),
+          h('span', { class: 'barras__trilho', 'aria-hidden': 'true' },
+            h('span', { class: 'barras__valor', style: 'width:' + pct + '%' })
+          ),
+          h('span', { class: 'barras__meta' }, rotulo)
+        );
+      })
+    );
+
+    const grafico = h('figure', { class: 'grafico' },
+      h('figcaption', { class: 'grafico__titulo' }, 'Favoritos por gênero'),
+      h('p', { class: 'grafico__nota' }, 'Um título pode contar em mais de um gênero.'),
+      barras
+    );
 
     caixa.replaceChildren(
       h('h3', {}, 'Suas estatísticas'),
+      h('div', { class: 'stat stat--destaque' },
+        h('span', { class: 'stat__rotulo' }, 'Tempo total'),
+        h('strong', { id: 'tempo-total', class: 'stat__tempo' }, formatarDuracao(resumo.minutos)),
+        h('p', { class: 'stat__detalhe' }, explicacaoTempo)
+      ),
       h('div', { class: 'stats__nums' },
-        numero(String(favs.length), 'favoritos'),
-        numero(ordenado[0][0], 'gênero mais salvo'),
-        numero(formatarDuracao(minutos), 'para ver um de cada'),
-        numero(media === '—' ? media : media + ' ★', 'sua nota média')),
-      barras);
+        numero(String(resumo.total), 'favoritos'),
+        numero(resumo.generos.length ? resumo.generos[0].genero : '—', 'gênero mais salvo'),
+        numero(resumo.notaMedia === null ? '—' : resumo.notaMedia.toFixed(1) + ' ★', 'sua nota média')
+      ),
+      grafico
+    );
   }
 
   /** "Decide por mim": embaralha os nomes e para num sorteado. */
@@ -507,9 +926,11 @@
           h('span', { class: 'hist-item__meta' }, ' · ' + f.generos.join(' · ') + ' · ★ ' + f.nota.toFixed(1))),
         h('button', {
           type: 'button', class: 'btn btn--fantasma btn--pequeno',
+          'data-fav-id': id,
+          'data-fav-hist': '1',
           'aria-label': (ehFavorito(id) ? 'Remover dos favoritos: ' : 'Favoritar: ') + f.titulo,
           'aria-pressed': String(ehFavorito(id)),
-          onclick: () => { alternarFavorito(id); renderHistorico(); }
+          onclick: () => alternarFavorito(id)
         }, ehFavorito(id) ? '♥' : '♡'));
     }));
   }
@@ -594,14 +1015,12 @@
       aplicarPrefsNoFormulario(); mostrarErro('');
       toast('Escolhas limpas.');
     });
+    $('#btn-surpresa').addEventListener('click', () => sortearSurpresa({ rolar: true }));
     $('#btn-outras').addEventListener('click', () => gerarRecomendacoes(true));
 
     $('#btn-aceitar').addEventListener('click', () => decidirMatch(true));
     $('#btn-recusar').addEventListener('click', () => decidirMatch(false));
-    $('#btn-zerar-recusados').addEventListener('click', () => {
-      estado.recusados = []; storage.salvar('recusados', []);
-      montarFila(); renderMatch(); toast('Títulos recusados voltaram para a fila.');
-    });
+    $('#btn-zerar-recusados').addEventListener('click', esquecerRecusados);
     document.addEventListener('keydown', e => {
       if (abaDoHash() !== 'match' || e.target.closest('input, select, textarea, dialog')) return;
       if (e.key === 'ArrowRight') decidirMatch(true);
@@ -612,8 +1031,8 @@
     $('#form-busca').addEventListener('submit', e => e.preventDefault());
 
     $('#btn-decide').addEventListener('click', decidirPorMim);
-    $('#fav-ordem').addEventListener('change', renderFavoritos);
-    $('#fav-genero').addEventListener('change', renderFavoritos);
+    $('#fav-ordem').addEventListener('change', () => renderListaFavoritos(estado.favoritos.map(porId).filter(Boolean)));
+    $('#fav-genero').addEventListener('change', () => renderListaFavoritos(estado.favoritos.map(porId).filter(Boolean)));
     $('#btn-exportar').addEventListener('click', exportarFavoritos);
     $('#btn-fechar-dica').addEventListener('click', () => {
       $('#dica').hidden = true;
