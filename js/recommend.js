@@ -1,73 +1,124 @@
-/* recommend.js — motor de recomendação (RF02).
-   Pontua cada título pelas preferências e devolve os melhores com um MOTIVO
-   legível ("porque você está animado e tem até 2 h"). Sem dependência de DOM. */
+/* recommend.js — recomendações e sorteio sem dependência de DOM. */
 (function () {
   'use strict';
-  const { lista, humores, formatarDuracao } = window.CM.movies;
+  const { lista, formatarDuracao } = window.CM.movies;
 
-  const PESO_GENERO = 3;   // por gênero em comum
-  const PESO_HUMOR = 4;    // humor compatível
-  const PESO_NOTA = 0.4;   // nota alta desempata
-  const PENALIDADE_TEMPO = 5; // passou do tempo disponível (ainda pode aparecer, por último)
+  function fracaoNota(nota) {
+    return Math.max(0, Math.min(1, (nota - 6) / 3));
+  }
 
-  /** Rótulo amigável do tempo disponível. */
+  function emComum(filme, generos) {
+    return filme.generos.filter(g => generos.includes(g));
+  }
+
+  function compatibilidade(filme, { generos = [], humor, tempo }) {
+    if (!generos.length && !humor) return null;
+
+    // Só entram no denominador os critérios informados e a nota.
+    let pontos = 10 * fracaoNota(filme.nota);
+    let pesos = 10;
+    if (generos.length) {
+      const limite = Math.min(generos.length, filme.generos.length);
+      if (limite) pontos += 45 * emComum(filme, generos).length / limite;
+      pesos += 45;
+    }
+    if (humor) {
+      if (filme.humores.includes(humor)) pontos += 30;
+      pesos += 30;
+    }
+    if (tempo) {
+      const excesso = Math.max(0, filme.duracao - tempo);
+      pontos += 15 * Math.max(0, 1 - excesso / tempo);
+      pesos += 15;
+    }
+    return Math.round(100 * pontos / pesos);
+  }
+
   function rotuloTempo(minutos) {
-    if (!minutos) return 'sem limite de tempo';
-    return 'até ' + (minutos / 60) + ' h';
+    return minutos ? 'até ' + (minutos / 60) + ' h' : 'sem limite de tempo';
   }
 
-  /**
-   * Calcula a pontuação de um título e os motivos.
-   * prefs = { generos: [], idadeMax: 18, tempo: 0|60|120, humor: 'animado' }
-   */
-  function pontuar(filme, prefs) {
+  function enumerar(partes) {
+    if (partes.length === 1) return partes[0];
+    return partes.slice(0, -1).join(', ') + ' e ' + partes[partes.length - 1];
+  }
+
+  function montarMotivo(motivos, ressalva) {
+    if (!motivos.length) return ressalva ? 'Este título ' + ressalva + '.' : 'Uma opção para experimentar.';
+    return 'Porque ' + enumerar(motivos) + (ressalva ? ', mas ' + ressalva : '') + '.';
+  }
+
+  function explicar(filme, { generos = [], humor, tempo }) {
     const motivos = [];
-    let pontos = filme.nota * PESO_NOTA;
+    const comuns = emComum(filme, generos);
+    if (comuns.length) motivos.push('combina com ' + enumerar(comuns));
+    if (humor && filme.humores.includes(humor)) motivos.push('combina com seu humor');
+    if (filme.nota >= 8.5) motivos.push('tem nota alta (' + filme.nota.toFixed(1).replace('.', ',') + ')');
 
-    const emComum = filme.generos.filter(g => prefs.generos.includes(g));
-    pontos += emComum.length * PESO_GENERO;
-    if (emComum.length) motivos.push('combina com ' + emComum.join(' e '));
-
-    if (prefs.humor && filme.humores.includes(prefs.humor)) {
-      pontos += PESO_HUMOR;
-      motivos.push('é bom para quem está ' + humores[prefs.humor].rotulo.toLowerCase());
+    const duracao = (filme.tipo === 'série' ? 'cada episódio dura ' : 'dura ') + formatarDuracao(filme.duracao);
+    if (tempo && filme.duracao > tempo) {
+      return montarMotivo(motivos, 'passa do seu tempo (' + duracao + ')');
     }
-
-    if (prefs.tempo && filme.duracao > prefs.tempo) {
-      pontos -= PENALIDADE_TEMPO;
-    } else {
-      motivos.push(prefs.tempo ? 'cabe em ' + rotuloTempo(prefs.tempo) : 'dura ' + formatarDuracao(filme.duracao));
+    if (!tempo && !motivos.length) {
+      return (filme.tipo === 'série' ? 'Cada episódio dura ' : 'O filme dura ') + formatarDuracao(filme.duracao) + '.';
     }
-    if (filme.nota >= 8.5) motivos.push('tem nota alta (' + filme.nota.toFixed(1) + ')');
-
-    return { pontos, motivos };
+    motivos.push(tempo ? 'cabe em ' + rotuloTempo(tempo) : duracao);
+    return montarMotivo(motivos);
   }
 
-  /** Frase final: "Porque combina com Drama, é bom para quem está triste e cabe em até 2 h." */
-  function montarMotivo(motivos) {
-    if (!motivos.length) return 'Uma boa surpresa para hoje.';
-    const texto = motivos.length > 1
-      ? motivos.slice(0, -1).join(', ') + ' e ' + motivos[motivos.length - 1]
-      : motivos[0];
-    return 'Porque ' + texto + '.';
+  function elegiveis({ idadeMax = 18 }, recusados = [], excluir = []) {
+    const fora = new Set([...recusados, ...excluir]);
+    return lista.filter(f => f.idade <= idadeMax && !fora.has(f.id));
   }
 
-  /**
-   * Recomenda `quantidade` títulos.
-   * excluir = Set de ids que NÃO podem aparecer (já vistos nesta sessão, recusados no Match).
-   * Retorna [{ filme, motivo }]. Se acabar o estoque, retorna menos que o pedido.
-   */
-  function recomendar(prefs, { excluir = new Set(), quantidade = 3 } = {}) {
-    const candidatos = lista
-      .filter(f => f.idade <= prefs.idadeMax && !excluir.has(f.id))
-      .map(f => {
-        const { pontos, motivos } = pontuar(f, prefs);
-        // pequeno sorteio (até 1 ponto) para "outras 3" não ser sempre a mesma ordem
-        return { filme: f, pontos: pontos + Math.random(), motivo: montarMotivo(motivos) };
-      })
-      .sort((a, b) => b.pontos - a.pontos);
-    return candidatos.slice(0, quantidade).map(({ filme, motivo }) => ({ filme, motivo }));
+  function ordenar(a, b) {
+    return b.compatibilidade - a.compatibilidade || b.filme.nota - a.filme.nota;
   }
 
-  window.CM.recommend = { recomendar, pontuar, montarMotivo, rotuloTempo };
+  // O sorteio influencia a seleção, mas a tela segue a compatibilidade.
+  function escolher(candidatos, prefs, quantidade, sorteio) {
+    return candidatos.map(filme => {
+      const percentual = compatibilidade(filme, prefs);
+      const pontos = (percentual ?? 100 * fracaoNota(filme.nota)) + sorteio() * 6;
+      return { filme, compatibilidade: percentual, pontos };
+    }).sort((a, b) => b.pontos - a.pontos || ordenar(a, b))
+      .slice(0, quantidade)
+      .map(({ filme, compatibilidade }) => ({ filme, compatibilidade, motivo: explicar(filme, prefs) }));
+  }
+
+  function recomendar(prefs, { excluir, recusados, quantidade = 3, sorteio = Math.random } = {}) {
+    return escolher(elegiveis(prefs, recusados, excluir), prefs, quantidade, sorteio).sort(ordenar);
+  }
+
+  function proximaRodada(prefs, { vistos, recusados, quantidade = 3, sorteio = Math.random } = {}) {
+    const anteriores = new Set(vistos);
+    const novos = [], repetidos = [];
+    for (const filme of elegiveis(prefs, recusados)) {
+      if (anteriores.has(filme.id)) repetidos.push(filme);
+      else novos.push(filme);
+    }
+    const itens = escolher(novos, prefs, quantidade, sorteio);
+    const faltam = quantidade - itens.length;
+    const complemento = faltam > 0 ? escolher(repetidos, prefs, faltam, sorteio) : [];
+    return { itens: itens.concat(complemento).sort(ordenar), reiniciou: complemento.length > 0 };
+  }
+
+  function surpreender(prefs, { recusados, favoritos, vistos, sorteio = Math.random } = {}) {
+    const todos = elegiveis(prefs, recusados, favoritos);
+    if (!todos.length) return null;
+    const anteriores = new Set(vistos);
+    const novos = todos.filter(f => !anteriores.has(f.id));
+    const reiniciou = !novos.length;
+    let candidatos = reiniciou ? todos : novos;
+    if (prefs.tempo) {
+      const curtos = candidatos.filter(f => f.duracao <= prefs.tempo);
+      if (curtos.length) candidatos = curtos;
+    }
+    const bemAvaliados = candidatos.filter(f => f.nota >= 7.5);
+    if (bemAvaliados.length) candidatos = bemAvaliados;
+    const filme = candidatos[Math.floor(sorteio() * candidatos.length)];
+    return { filme, compatibilidade: compatibilidade(filme, prefs), motivo: explicar(filme, prefs), reiniciou };
+  }
+
+  window.CM.recommend = { compatibilidade, recomendar, proximaRodada, surpreender, rotuloTempo, montarMotivo };
 })();

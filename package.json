@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\" tests/tela/todos.js",
+    "test:logica": "node --test \"tests/*.test.js\"",
+    "test:tela": "node --test tests/tela/todos.js"
+  }
+}
