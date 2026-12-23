@@ -30,3 +30,9 @@ Decididas pelo Claude Code, com autorização do Kauãn para não consultar. Div
 17. Lógica nova de estatística em `js/stats.js`, sem DOM, para poder ser testada.
 18. Trabalho em sequência (lógica → tela → testes de tela), com commits locais no `v2` entre as etapas, porque a ponte do Antigravity exige git limpo. Sem push.
 19. Os pedidos aos agentes ficam em `pedidos/`, já que o README promete o registro dos prompts; `relatorios/` fica fora do git.
+
+## Decididas na revisão
+20. **"Não quero ver" num favorito não o apaga dos favoritos:** só impede novas sugestões. Apagar algo que a pessoa salvou seria surpresa ruim.
+21. **A surpresa também é sugestão:** se o título dela for recusado em outra tela, o cartão some, mesmo ainda de costas.
+22. **O Match passou a respeitar a faixa etária na hora.** Era um defeito antigo: com "Livre / 10", ele mostrava 64 títulos em vez de 16 até recarregar a página.
+23. A primeira ida ao Antigravity parou sem mudar nada, porque ele tentou usar o terminal, bloqueado pela ponte. As permissões não foram afrouxadas; o pedido passou a proibir comandos e a segunda ida funcionou.

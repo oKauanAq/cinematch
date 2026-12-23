@@ -12,13 +12,13 @@ Feito só com **HTML5, CSS3 e JavaScript puro**, sem frameworks e sem build. Os 
 | Requisito | O que faz |
 |---|---|
 | RF01 Preferências | Humor (6 opções), gêneros (múltipla escolha), tempo (1 h / 2 h / sem limite) e faixa etária, com validação |
-| RF02 Recomendação | 3 sugestões com pôster, nota, duração, categoria e motivo; botão "Outras 3" sem repetir |
+| RF02 Recomendação | 3 sugestões com **compatibilidade em %**, motivo, pôster, nota, duração e categoria; botão "Outras 3" sem repetir; "Não quero ver" troca o título e ele não volta |
 | RF03 / RF04 Favoritos | Adicionar e remover com aviso e botão **Desfazer** |
 | RF05 Histórico | Últimas sugestões com data e hora; limpar (com desfazer) |
 | RF06 LocalStorage | Preferências, favoritos, histórico, avaliações, tema e recusados persistem |
 | Tema | Claro e escuro; respeita o sistema na primeira visita |
 
-**Diferenciais:** modo **Match** (aceitar/recusar por botões, setas do teclado ou arrastando), **Decide por mim** (sorteio entre os favoritos), busca com filtros, janela de **detalhes** do título, **ordenar e filtrar** favoritos, **exportar** a lista em `.txt`, avaliação por estrelas, estatísticas dos favoritos, dica de primeiro acesso, integração opcional com o **TMDb** e respeito a `prefers-reduced-motion`.
+**Diferenciais:** **Me surpreenda** (cartão que vira e revela um título), **gráfico dos favoritos** por gênero com o tempo total, modo **Match** (aceitar/recusar por botões, setas do teclado ou arrastando), **Decide por mim** (sorteio entre os favoritos), busca com filtros, janela de **detalhes** do título, **ordenar e filtrar** favoritos, **exportar** a lista em `.txt`, avaliação por estrelas, dica de primeiro acesso, integração opcional com o **TMDb** e respeito a `prefers-reduced-motion`.
 
 ## Pôsteres reais com o TMDb (opcional)
 1. Crie uma chave grátis em https://www.themoviedb.org/settings/api (tipo *Developer*).
@@ -34,10 +34,16 @@ cinematch/
 │   ├── app.js        interface e estado
 │   ├── movies.js     base com 64 títulos
 │   ├── storage.js    LocalStorage
-│   ├── recommend.js  motor de recomendação
+│   ├── recommend.js  compatibilidade, recomendação e surpresa
+│   ├── stats.js      estatísticas dos favoritos
 │   └── api.js        TMDb (opcional)
-└── assets/images/
+├── tests/            testes automáticos
+├── pedidos/          prompts passados aos agentes de IA
+└── DECISOES.md       decisões da versão 2
 ```
+
+## Como a compatibilidade é calculada
+Gênero vale 45, humor 30, tempo 15 e nota 10. Critério não informado sai da conta e o resto é reescalado para 100. Sem humor e sem gênero, nenhuma porcentagem é mostrada.
 
 ## Heurísticas de Nielsen
 | Heurística | Onde aparece |
@@ -57,10 +63,18 @@ cinematch/
 HTML semântico, `label` em todos os campos, link "Pular para o conteúdo", foco visível, alvos de toque de 44 px, contraste revisado nos dois temas e animações reduzidas para quem pede.
 
 ## Testes
-Teste automatizado no Edge (Playwright) cobrindo RF01–RF06, Match, busca, tema, 360/768/1280 px nos dois temas, labels, teclado e console sem erros.
+Precisam só do Node 22+ (nada para instalar):
+
+```
+npm test              tudo
+npm run test:logica   motor, estatísticas, armazenamento e TMDb simulado
+npm run test:tela     o site no Edge ou Chrome, sem abrir janela
+```
+
+Os testes de tela cobrem formulário, recusa, surpresa, gráfico, Match, busca, tema e as larguras de 360, 768 e 1280 px nos dois temas.
 
 ## Créditos
-Alunos: Kauãn Souza de Aquino, André Ribeiro Mendes Araújo e Guilherme da Silva Batista. Professora: Adriana Falcomer Pontes. Código desenvolvido com apoio de IA (Claude Code e Codex), com registro dos prompts no relatório. Notas dos títulos são aproximadas.
+Alunos: Kauãn Souza de Aquino, André Ribeiro Mendes Araújo e Guilherme da Silva Batista. Professora: Adriana Falcomer Pontes. Código desenvolvido com apoio de IA (Claude Code, Codex e Antigravity), com registro dos prompts no relatório. Notas dos títulos são aproximadas.
 
 *This product uses the TMDB API but is not endorsed or certified by TMDB.*
 

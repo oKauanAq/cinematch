@@ -1,5 +1,9 @@
 {
   "private": true,
   "engines": { "node": ">=22" },
-  "scripts": { "test": "node --test" }
+  "scripts": {
+    "test": "node --test --test-concurrency=3",
+    "test:logica": "node --test \"tests/*.test.js\"",
+    "test:tela": "node --test --test-concurrency=3 \"tests/tela/*.test.js\""
+  }
 }
