@@ -38,3 +38,10 @@ Decididas pelo Claude Code, com autorização do Kauãn para não consultar. Div
 23. A primeira ida ao Antigravity parou sem mudar nada, porque ele tentou usar o terminal, bloqueado pela ponte. As permissões não foram afrouxadas; o pedido passou a proibir comandos e a segunda ida funcionou.
 24. **Um navegador só para todos os testes de tela**, com contexto separado por teste. Com três ao mesmo tempo, uma rodada falhou na abertura do Chrome. Só a abertura pode ser repetida (uma vez); teste que falha nunca é repetido.
 25. **Demora para fechar o navegador vira aviso, não falha.** Neste Windows o Chrome às vezes leva mais de 20 s para sair, mesmo encerrado à força; isso não diz nada sobre o site.
+
+## Segunda revisão (Codex, `gpt-6.3-astra`)
+Quatro achados, todos reproduzidos no navegador antes de corrigir e cobertos por teste depois.
+26. **Baixar a faixa etária vale na hora para o que já está na tela:** sugestões e surpresa acima do limite somem.
+27. **"Não quero ver" usa o gosto da rodada**, não o que foi mexido depois no formulário; assim as três porcentagens são comparáveis. Só a idade é sempre a atual.
+28. Desfazer a remoção de um favorito devolve o estado exato, inclusive a recusa que já existia.
+29. Clicar de novo na mesma estrela volta a limpar a nota (defeito criado na v2).

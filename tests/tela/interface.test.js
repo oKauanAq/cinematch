@@ -125,3 +125,37 @@ tela('cinco abas sem rolagem horizontal nos dois temas a 360, 768 e 1280 px', as
   }
   assert.deepEqual(falhas, []);
 });
+
+tela('repetir a quarta estrela limpa a nota e trocar de 4 para 2 e 4 salva 4', async p => {
+  await p.aba('buscar');
+  await p.clicar(salvar('matrix'));
+  await p.aba('favoritos');
+  async function conferir(nota) {
+    assert.deepEqual(await p.salvo('avaliacoes') ?? {}, nota ? { matrix: nota } : {});
+    assert.equal(await p.texto('.stats__nums .stat:last-child strong'), nota ? nota + '.0 ★' : '—');
+    const botoes = await p.avaliar(() => [...document.querySelectorAll('#grade-fav .estrela')]
+      .map(b => [b.classList.contains('estrela--on'), b.getAttribute('aria-pressed')]));
+    assert.deepEqual(botoes, [1, 2, 3, 4, 5].map(i => [i <= nota, String(i === nota)]));
+  }
+  await conferir(0);
+  for (const nota of [4, 0, 4, 2, 4]) {
+    await p.clicar('#grade-fav .estrela:nth-child(' + (nota || 4) + ')');
+    await conferir(nota);
+  }
+});
+
+tela('Desfazer a remoção de um favorito também preserva a recusa anterior', async p => {
+  await p.clicar(humor, genero, recomendar);
+  const [id] = await p.ids('#resultado');
+  await p.clicar('#resultado .btn-fav', '#resultado .btn-recusar-sugestao');
+  assert.deepEqual(await p.salvo('favoritos'), [id]);
+  assert.deepEqual(await p.salvo('recusados'), [id]);
+  await p.aba('favoritos');
+  await p.clicar('#grade-fav .btn-fav');
+  assert.deepEqual(await p.salvo('favoritos'), []);
+  assert.deepEqual(await p.salvo('recusados'), [id]);
+  await p.clicar(desfazer);
+  assert.deepEqual(await p.ids('#grade-fav'), [id]);
+  assert.deepEqual(await p.salvo('favoritos'), [id]);
+  assert.deepEqual(await p.salvo('recusados'), [id]);
+});

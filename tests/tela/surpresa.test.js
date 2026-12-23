@@ -107,3 +107,30 @@ for (const virada of [false, true]) {
       !document.querySelector('#surpresa-palco').hasChildNodes()));
   });
 }
+
+for (const virada of [false, true]) {
+  const lado = virada ? 'virada' : 'de costas';
+  tela('Livre / 10 fecha a surpresa ' + lado + ' acima do limite', async p => {
+    await p.deixarCandidatos('dark');
+    await p.clicar('#btn-surpresa');
+    await conferirCostas(p);
+    if (virada) {
+      await p.clicar(costas);
+      assert.equal(await conferirFrente(p), 'dark');
+    }
+    await p.clicar(livre);
+    assert.ok(await p.avaliar(() => document.querySelector('#surpresa').hidden &&
+      !document.querySelector('#surpresa-palco').hasChildNodes()));
+  });
+
+  tela('Livre / 10 mantém a surpresa permitida ' + lado, async p => {
+    await p.deixarCandidatos('interestelar');
+    await p.clicar('#btn-surpresa');
+    await conferirCostas(p);
+    if (virada) await p.clicar(costas);
+    await p.clicar(livre);
+    if (!virada) await p.clicar(costas);
+    assert.deepEqual(await p.ids('#surpresa'), ['interestelar']);
+    assert.equal(await p.texto(titulo), 'Interestelar');
+  });
+}

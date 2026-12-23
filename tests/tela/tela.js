@@ -96,7 +96,14 @@ function pagina(cdp, erros, tempos) {
   }, seletor);
   const ids = raiz => avaliar(s => [...document.querySelectorAll(s + ' [data-id]')].map(e => e.dataset.id), raiz);
   const salvo = chave => avaliar(k => JSON.parse(localStorage.getItem('cinematch:' + k)), chave);
-  return { cdp, avaliar, esperar, clicar, aba, tecla, movimento, texto, ids, salvo, carregar };
+  async function deixarCandidatos(...ids) {
+    await avaliar(ids => {
+      const recusados = CM.movies.lista.map(f => f.id).filter(id => !ids.includes(id));
+      CM.storage.salvar('recusados', recusados);
+    }, ids);
+    await carregar(true);
+  }
+  return { cdp, avaliar, esperar, clicar, aba, tecla, movimento, texto, ids, salvo, carregar, deixarCandidatos };
 }
 
 function tela(nome, executar) {
